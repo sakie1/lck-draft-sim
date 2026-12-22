@@ -129,9 +129,116 @@
     return 1 / (1 + Math.exp(-z));
   }
 
-  function roundN(v, digits) {
-    const f = Math.pow(10, digits);
-    return Math.round(v * f) / f;
+  function dot(a, b) {
+    let value = 0;
+    for (let i = 0; i < a.length; i++) value += a[i] * b[i];
+    return value;
+  }
+
+  function logSumExp(a) {
+    const m = Math.max(...a);
+    return m + Math.log(a.reduce((v, x) => v + Math.exp(x - m), 0));
+  }
+
+  // G2+ Ban1. 직전 양 팀의 밴과 신규 밴은 각각 별도 조건부 분포를 갖는다.
+  function banMixture(scores, names, rows, ctx, prior, weights) {
+    const [gate, inner] = weights;
+    const groups = [[], [], []];
+    const { step, side, g } = ctx;
+    const previous = new Map();
+    if (prior) prior.actions.forEach((a, i) => {
+      if (a && a.c && ORDER[i][0] === "B") previous.set(a.c, i);
+    });
+    const change = prior ? (prior.blue === g.teams.blue ? -1 : 1) : 0;
+    rows.forEach((x, i) => groups[x[4] > .5 ? 0 : x[5] > .5 ? 1 : 2].push(i));
+    const context = [1, rows[0][11], change, +(side === "blue"), Math.min(5, g.game_no) / 5,
+      (step % 6) / 5, groups[0].length / 5, groups[1].length / 5,
+      Math.fround(rows.reduce((v, x) => v + x[10], 0) / rows.length)];
+    const result = new Float64Array(scores.length);
+    for (let k = 0; k < groups.length; k++) {
+      const ids = groups[k];
+      if (!ids.length) continue;
+      const raw = ids.map(i => scores[i]);
+      const volume = logSumExp(raw);
+      const slots = ids.map(i => previous.get(names[i]) ?? -1);
+      const min = Math.min(...slots), active = slots.map(t => +(t >= 0 && t < 6));
+      const same = slots.map(t => +(t >= 0 && Math.floor(t / 2) === Math.floor(step / 2)));
+      const first = slots.map(t => +(t >= 0 && t === min));
+      const info = [active.reduce((a, b) => a+b, 0), +same.some(Boolean), +active.some(Boolean),
+        +same.some((yes, j) => yes && first[j])];
+      const oneHot = a => [0, 1].flatMap(j => a.map(t => j === k ? t : 0));
+      const gx = [...oneHot(context), volume, Math.max(...raw), Math.max(...ids.map(i => rows[i][6])),
+        Math.fround(ids.reduce((v, i) => v + rows[i][10], 0) / ids.length),
+        Math.max(...ids.map(i => rows[i][7])), ...oneHot(info)];
+      const logMass = volume + dot(gx, gate);
+      const within = ids.map((i, j) => {
+        const x = rows[i];
+        const f = [scores[i]-volume, x[0], x[1], x[6], x[7], x[8], x[9], x[10],
+          active[j], same[j], first[j], Math.floor(slots[j]/2), same[j]*change,
+          first[j]*change, active[j]*change, first[j]*+(step < 2)];
+        return scores[i] + dot(f, inner.slice(k*f.length, (k+1)*f.length));
+      });
+      const norm = logSumExp(within);
+      ids.forEach((i, j) => result[i] = logMass + within[j] - norm);
+    }
+    return result;
+  }
+
+  // 공개된 역할 배정의 전체 확률을 합산한다. 남은 빈칸의 (5-n)! 순열은 공통 인자다.
+  function pairMarginal(scores, names, rows, ctx, fixed, weights, K) {
+    const [pairWeights, orderWeights] = weights;
+    const { side, g, E } = ctx;
+    const ids = names.map((_, i) => i).sort((i, j) => scores[j] - scores[i]).slice(0, K);
+    const skill = name => {
+      const c = E.c2i.get(name), rp = ctx.roleProbs(c).probs;
+      const n = ROLES.map(r => E.S.players[g.roster[side][r]]?.pc[c]?.[1] ?? 0);
+      const fit = n.map((v, r) => Math.log(rp[r]) + .8*Math.log1p(v) + .35*+(v>0));
+      return { c, n, fit, u: fit.map(Math.exp) };
+    };
+    const picked = Object.keys(ctx.picks[side]).map(name => ({ ...skill(name), fixed: ROLE_IDX[fixed[name]] }));
+    const joint = new Float64Array(25), open = new Float64Array(5);
+    let total = 0;
+    function assign(k, used, mass) {
+      if (k === picked.length) {
+        total += mass;
+        for (let r = 0; r < 5; r++) if (!(used & (1 << r))) {
+          open[r] += mass;
+          for (let t = 0; t < 5; t++) if (r !== t && !(used & (1 << t))) joint[5*r+t] += mass;
+        }
+        return;
+      }
+      const item = picked[k];
+      for (let r=0; r<5; r++) if (!(used & (1<<r)) && (item.fixed == null || item.fixed === r))
+        assign(k+1, used | (1<<r), mass*item.u[r]);
+    }
+    assign(0, 0, 1);
+    const candidates = ids.map(i => {
+      const { c, n, fit, u } = skill(names[i]);
+      const role = fit.indexOf(Math.max(...fit));
+      const norm = dot(u, open);
+      const comfort = n.reduce((v, count, r) => v + Math.log1p(count)*u[r]*open[r], 0) / norm;
+      const power = [scores[i], ...[1,5,6,7,9,10,11].map(j => rows[i][j]), comfort,
+        ...ROLES.map((_,r) => +(r === role))];
+      return { c, u, role, power, single: Math.log(norm / total) };
+    });
+    const pairs = [], pairScores = [];
+    for (let i=0; i<K; i++) for (let j=i+1; j<K; j++) {
+      const a = candidates[i], b = candidates[j];
+      let possible = 0;
+      for (let r=0; r<5; r++) for (let t=0; t<5; t++) possible += a.u[r]*joint[r*5+t]*b.u[t];
+      const compat = Math.max(-6, Math.log(possible/total + 1e-12) - a.single - b.single);
+      const syn = .5*(ctx.coLift(E.coMat, a.c, b.c, null) + ctx.coLift(E.coMat, b.c, a.c, null));
+      const bot = +(a.role >= 3 && b.role >= 3 && a.role !== b.role);
+      const upper = +(a.role < 3 && b.role < 3);
+      const features = [...a.power.slice(0, 9).map((v, k) => v + b.power[k]), compat, syn, syn*bot, syn*upper, bot, upper];
+      pairScores.push(dot(features.map(Math.fround), pairWeights));
+      const logit = dot(a.power.map((v,k) => Math.fround(v - b.power[k])), orderWeights);
+      pairs.push([i, j, sigmoid(logit)]);
+    }
+    const marginal = new Float64Array(K), p = softmax(pairScores);
+    pairs.forEach(([i, j, q], k) => { marginal[i] += p[k]*q; marginal[j] += p[k]*(1-q); });
+    const mass = Math.exp(logSumExp(ids.map(i => scores[i])));
+    ids.forEach((i, k) => scores[i] = Math.log(.5 * (Math.exp(scores[i]) + mass*marginal[k])));
   }
 
   class Engine {
@@ -154,6 +261,30 @@
       this.M = this.S.M;
       this.model = bundle.model;
       this.win = bundle.win;
+      const extra = this.model.extra;
+      // Do not silently mix the live, per-game policy with a frozen residual table.
+      if (bundle.v === 6 && (extra || !this.model.stage ||
+          this.model.stage.through !== this.model.calibration.through ||
+          this.model.stage.through !== bundle.meta.data_until)) {
+        throw new Error("v6 정책과 일일 통계 마감일을 확인하세요.");
+      }
+      if (extra?.f32le) {
+        // 월별 OOF 잔차표는 한 번만 복원한다. 브라우저의 바이트 순서와 무관하다.
+        const raw = atob(extra.f32le);
+        const size = extra.keys.length * this.nChamps;
+        if (raw.length !== size * 4) throw new Error("잘못된 v7 잔차표 크기");
+        const bytes = new Uint8Array(raw.length);
+        for (let i=0; i<bytes.length; i++) bytes[i] = raw.charCodeAt(i);
+        const view = new DataView(bytes.buffer);
+        const flat = new Float32Array(size);
+        for (let i=0; i<size; i++) flat[i] = view.getFloat32(4*i, true);
+        const table = Object.create(null);
+        extra.keys.forEach((key, i) => {
+          table[key] = flat.subarray(i*this.nChamps, (i+1)*this.nChamps);
+        });
+        this.model = {...this.model, extra: {parts: extra.parts, through: extra.through,
+          residual: extra.residual, table}};
+      }
 
       // 특성 이름 → 인덱스 매핑 미리 생성
       this.pickFeatIdx = {};
@@ -172,10 +303,13 @@
 
       // 희소 쌍 배열을 빠른 Float64Array(N*N) 매트릭스로 전개 (총 ~1.2MB RAM)
       const N = this.nChamps;
-      const expandPair = (flat) => {
+      const expandPair = (flat, mode = 0) => {
         const arr = new Float64Array(N * N);
         for (let i = 0; i < flat.length; i += 3) {
-          arr[flat[i] * N + flat[i + 1]] = flat[i + 2];
+          const a = flat[i], b = flat[i + 1], v = flat[i + 2];
+          arr[a * N + b] = v;
+          if (mode === 1) arr[b * N + a] = v;
+          else if (mode === -1) arr[b * N + a] = -v;
         }
         return arr;
       };
@@ -184,6 +318,12 @@
       this.munMat = expandPair(this.S.pairs.mun);   // == ce
       this.muxMat = expandPair(this.S.pairs.mux);
       this.mugdMat = expandPair(this.S.pairs.mugd);
+      this.mugdnMat = expandPair(this.S.pairs.mugdn);
+      if (this.win && this.win.pairs) {
+        this.winSynMat = expandPair(this.win.pairs.syn, 1);
+        this.winLaneMat = expandPair(this.win.pairs.lane, -1);
+        this.winCrossMat = expandPair(this.win.pairs.cross, -1);
+      }
 
       // cor 조회용 Map + partners 배열
       // corList[c*5 + rc] = [[a, ra, val], ...], corMap[c*5 + rc] = Map(a*5+ra -> val)
@@ -274,9 +414,9 @@
             (po[team] = po[team] || []).push(a.role);
           }
         }
+        prevWinner = h.winner || null;
         if (h.winner) {
           wins[h.winner] = (wins[h.winner] || 0) + 1;
-          prevWinner = h.winner;
         }
         prevBans = pb;
         prevOrder = po;
@@ -306,30 +446,41 @@
       const bans = [];
       const used = new Set();
       const actions = req.actions || [];
+      const fixed = { blue: {}, red: {} };
+      if (actions.length > ORDER.length) throw new Error("밴픽은 20순번까지 가능합니다");
       for (let i = 0; i < actions.length; i++) {
         const [kind, side] = ORDER[i];
         const a = actions[i];
         const c = a && a.c;
         if (!c) continue;
-        if (used.has(c) || g.locked.has(c)) {
+        if (!this.c2i.has(c) || used.has(c) || g.locked.has(c)) {
           throw new Error(`${c}은(는) 이미 사용할 수 없는 챔피언입니다`);
         }
         used.add(c);
         if (kind === "P") {
           const role = a.role;
-          if (!(role in ROLE_IDX) || rolesTaken[side].has(role)) {
-            throw new Error(`${c}의 포지션이 올바르지 않습니다`);
+          if (role != null && !a.auto) {
+            if (!ROLES.includes(role) || Object.values(fixed[side]).includes(role)) {
+              throw new Error(`${c}의 포지션이 올바르지 않습니다`);
+            }
+            fixed[side][c] = role;
           }
           picks[side][c] = role;
-          rolesTaken[side].add(role);
         } else {
           bans.push([side, c]);
         }
       }
       const stepIdx = actions.length;
+      if (stepIdx > 6) {
+        const prior = new Context(this, g, Math.min(stepIdx, 19), picks, bans, rolesTaken, Number(req.best_of || 5), used);
+        for (const s of ["blue", "red"]) {
+          picks[s] = prior.jointRoles(s, Object.keys(picks[s]), fixed[s]);
+          rolesTaken[s] = new Set(Object.values(picks[s]));
+        }
+      }
       if (stepIdx >= ORDER.length) {
         g.champ_role = picks;
-        return { done: true, win: this.winProb(g) };
+        return { done: true, picks, win: this.winProb(g) };
       }
       const [kind, side, stepName] = ORDER[stepIdx];
       const unavailable = new Set(used);
@@ -344,7 +495,63 @@
       const { names, roles, X, nRows, nCols } = this._decisionMatrix(ctx, pool);
       const h = head(kind, stepIdx);
       const team = g.teams[side];
-      const scores = this._score(X, nRows, nCols, h, stepIdx, g.game_no, side, roles);
+      let scores = this._score(X, nRows, nCols, h, stepIdx, g.game_no, side, roles);
+      // 배포 시점의 공식 통계만 조회한다. 사용자의 가상 밴픽으로 잔차를 갱신하지 않는다.
+      const cal = this.model.calibration;
+      const slot = SLOT_CLASS[stepIdx];
+      const tables = [`s:${stepIdx}`, `p:${cal.minor}:${slot}`, `l:${g.league}:${slot}`].map(k => cal.table[k]);
+      for (let i = 0; i < nRows; i++) {
+        const ci = this.c2i.get(names[i]);
+        scores[i] *= cal.alpha[stepIdx];
+        for (let j = 0; j < 3; j++) if (tables[j]) scores[i] += cal.beta[j] * tables[j][ci];
+      }
+      const stage = this.model.stage;
+      if (stage && (stepIdx < 12 || stage.pairs[stepIdx])) {
+        const norm = logSumExp(scores);
+        scores = scores.map(v => v - norm);
+        if ((stepIdx < 6 && g.game_no > 1) || stage.pairs[stepIdx]) {
+          const compact = names.map((_, i) => stage.cols[h].map(j => X[i*nCols+j]));
+          if (stepIdx < 6) {
+            scores = banMixture(scores, names, compact, ctx, req.history.at(-1), stage.gate);
+          } else {
+            pairMarginal(scores, names, compact, ctx, fixed[side], stage.pairs[stepIdx], stage.k);
+          }
+        }
+        if (stepIdx < 12) {
+          const w = stage.weights[slot];
+          const keys = [`world:${slot}`, `league:${g.league}:${slot}`, `slot:${g.league}:${stepIdx}`,
+            `patch:${cal.minor}:${slot}:${stepIdx%2}`, `own:${team}:${slot}`, `opp:${g.teams[ctx.other]}:${slot}`];
+          const residuals = keys.map(k => stage.table[k]);
+          for (let i=0; i<nRows; i++) {
+            const ci = this.c2i.get(names[i]);
+            scores[i] += w[6] * Math.fround(scores[i]);
+            for (let j=0; j<6; j++) if (residuals[j]) scores[i] += w[j] * residuals[j][ci];
+          }
+        }
+      }
+      // v7 uses read-only official OOF snapshots, never a user's simulated outcomes.
+      const extra = this.model.extra;
+      if (extra?.parts.length) {
+        if (extra.parts.length !== 1 || extra.parts[0] !== "residual") {
+          throw new Error("지원되지 않는 v7 정책입니다.");
+        }
+        const prior = softmax(scores), opp = g.teams[ctx.other];
+        const rd = slot[1], hand = +(side === "red");
+        const keys = ["all", `round:${rd}`, `phase:${slot}`, `hand:${slot}:${hand}`,
+          `patch:${cal.minor}`, `patch:${cal.minor}:${rd}`, `patch:${cal.minor}:${slot}`,
+          `league:${g.league}:${rd}`, `league:${g.league}:${slot}:${hand}`,
+          `own:${team}:${slot}`, `opp:${opp}:${slot}`, `take:${team}:${slot[0]}`,
+          `face:${opp}:${slot[0]}`, `step:${stepIdx}`, `local:${g.league}:${stepIdx}`];
+        const table = keys.map(k => extra.table[k]);
+        const w = extra.residual[slot];
+        for (let i=0; i<nRows; i++) {
+          const ci = this.c2i.get(names[i]);
+          scores[i] += w[table.length] * Math.fround(Math.log(Math.max(prior[i], 1e-15)));
+          for (let j=0; j<table.length; j++) {
+            if (table[j]) scores[i] += w[j] * table[j][ci];
+          }
+        }
+      }
       const p = softmax(scores);
 
       const order = new Array(nRows);
@@ -360,12 +567,12 @@
         cands[k] = {
           c: nm,
           ko: this.ko[nm] || nm,
-          p: roundN(p[i], 5),
+          p: p[i],
           role: roles[i],
         };
       }
       return {
-        done: false,
+        done: false, picks,
         step: stepIdx,
         step_name: stepName,
         kind,
@@ -452,7 +659,7 @@
       }
       // server.py 212줄: X.astype(np.float32)
       const X32 = new Float32Array(X.length);
-      for (let i = 0; i < X.length; i++) X32[i] = X[i];
+      for (let i = 0; i < X.length; i++) X32[i] = Math.abs(X[i]) < 1e-12 ? 0 : X[i];
       return { names, roles, X: X32, nRows, nCols };
     }
 
@@ -475,7 +682,7 @@
           let acc = 0;
           for (let j = 0; j < cidx.length; j++) {
             const cj = cidx[j];
-            const val = Array.isArray(cj) ? (X[off + cj[0]] + X[off + cj[1]]) : X[off + cj];
+            const val = Array.isArray(cj) ? Math.fround(X[off + cj[0]] + X[off + cj[1]]) : X[off + cj];
             acc += ((val - mu[j]) / sd[j]) * w[j];
           }
           u[i] = acc;
@@ -518,7 +725,14 @@
         if (ORDER[k][0] === "P" && ORDER[k][1] === other) nOb++;
       }
       for (let i = 0; i < nRows; i++) {
-        out[i * nExtra + 4] = po !== null ? Math.pow(1 - po[i], nOb) : 1.0;
+        let survival = po !== null ? Math.pow(1 - po[i], nOb) : 1.0;
+        for (let k = step + 1; k < end; k++) {
+          if (ORDER[k][0] === "B") {
+            const threat = ORDER[k][1] === other ? ps : po;
+            if (threat) survival *= 1 - threat[i];
+          }
+        }
+        out[i * nExtra + 4] = survival;
       }
       if (roles) {
         const byRole = new Map();
@@ -532,14 +746,12 @@
           for (const idx of byRole.values()) {
             let mass = 0;
             for (let k = 0; k < idx.length; k++) mass += ps[idx[k]];
+            if (idx.length === nRows) mass = 1;
             const lm = Math.log(mass + 1e-9);
             let urg = 0;
-            if (po !== null) {
-              for (let k = 0; k < idx.length; k++) {
-                const i = idx[k];
-                const stolen = 1 - Math.pow(1 - po[i], nOb);
-                urg += (ps[i] / (mass + 1e-12)) * stolen;
-              }
+            for (const i of idx) {
+              const stolen = 1 - out[i * nExtra + 4];
+              urg += (ps[i] / (mass + 1e-12)) * stolen;
             }
             for (let k = 0; k < idx.length; k++) {
               const i = idx[k];
@@ -551,6 +763,7 @@
           for (const idx of byRole.values()) {
             let mass = 0;
             for (let k = 0; k < idx.length; k++) mass += po[idx[k]];
+            if (idx.length === nRows) mass = 1;
             const lm = Math.log(mass + 1e-9);
             for (let k = 0; k < idx.length; k++) out[idx[k] * nExtra + 7] = lm;
           }
@@ -558,7 +771,7 @@
       }
       // model.py 118줄: .astype(np.float32)
       const E32 = new Float32Array(out.length);
-      for (let i = 0; i < out.length; i++) E32[i] = out[i];
+      for (let i = 0; i < out.length; i++) E32[i] = Math.abs(out[i]) < 1e-12 ? 0 : out[i];
       return E32;
     }
 
@@ -661,7 +874,7 @@
           for (let j = i + 1; j < cis.length; j++) {
             const b = cis[j];
             const idx = a * N + b;
-            syn += this.synxMat[idx] / (this.coMat[idx] + 10);
+            syn += this.winSynMat ? this.winSynMat[idx] : (this.synxMat[idx] / (this.coMat[idx] + 10));
           }
         }
         return [cw, pw, pe, syn];
@@ -673,25 +886,46 @@
       const rb = {}, rr = {};
       for (const [c, r] of Object.entries(cb)) rb[r] = this.c2i.get(c);
       for (const [c, r] of Object.entries(cr)) rr[r] = this.c2i.get(c);
-      let mu = 0;
+      let mu = 0, xmu = 0;
       for (const r of ROLES) {
         if (rb[r] !== undefined && rr[r] !== undefined) {
           const idx = rb[r] * N + rr[r];
-          mu += this.muxMat[idx] / (this.munMat[idx] + 5);
+          mu += this.winLaneMat ? this.winLaneMat[idx] : (this.muxMat[idx] / (this.munMat[idx] + 5));
+        }
+      }
+      if (this.winCrossMat) {
+        for (const r1 of ROLES) {
+          if (rb[r1] === undefined) continue;
+          for (const r2 of ROLES) {
+            if (r1 !== r2 && rr[r2] !== undefined) {
+              xmu += this.winCrossMat[rb[r1] * N + rr[r2]];
+            }
+          }
         }
       }
       const side = g.map_blue === "blue" ? 1.0 : -1.0;
-      const x = [elo, side, db[0] - dr[0], db[1] - dr[1], db[2] - dr[2], db[3] - dr[3], mu];
+      const lineup = (roster, league) => {
+        const ids = Object.values(roster).sort();
+        const mean = ids.reduce((v, id) => v + (this.S.players[id]?.elo ?? w.elo_init[league] ?? 1450), 0) / 5;
+        return [mean, Math.log1p(w.lineups[JSON.stringify(ids)] || 0)];
+      };
+      const [eb, xb] = lineup(g.roster.blue, lb), [er, xr] = lineup(g.roster.red, lr);
+      const x = [elo, side, (eb - er) / 400 * Math.log(10), xb - xr,
+                 db[0] - dr[0], db[1] - dr[1], db[2] - dr[2], db[3] - dr[3], mu];
+      if (w.arm === "X+L") x.push(xmu);
       const Z = x.map((v, i) => v / w.scale[i]);
-      let dl = 0;
-      for (let i = 0; i < 5; i++) dl += Z[2 + i] * w.w_draft[i];
-      const team = Z[0] * w.w_full[0] + Z[1] * w.w_full[1];
+      let dl = 0, team = 0, contribution = 0;
+      for (let i = 0; i < 4; i++) team += Z[i] * w.w_full[i];
+      for (let i = 4; i < Z.length; i++) {
+        dl += Z[i] * w.w_draft[i - 4];
+        contribution += Z[i] * w.w_full[i];
+      }
       return {
         blue: tb,
         red: tr,
-        draft: roundN(sigmoid(dl), 4),
-        full: roundN(sigmoid(team + w.w_full[2] * dl), 4),
-        team_only: roundN(sigmoid(team), 4),
+        draft: sigmoid(dl),
+        full: sigmoid(team + (g.league === "INTL" ? w.intl_draft : 1) * contribution),
+        team_only: sigmoid(team),
         eval: w.eval,
       };
     }
@@ -819,6 +1053,33 @@
         }
       }
       return { role: bestR, rp: bestRp, tot };
+    }
+
+    jointRoles(side, champs, fixed) {
+      // 최대 5!개 배정에서 역할 로그확률과 선수 경험 합이 가장 큰 배정을 고른다.
+      const roles = ROLES.filter(r => !Object.values(fixed).includes(r));
+      const free = champs.filter(c => !fixed[c]);
+      const scores = free.map(c => {
+        const ci = this.E.c2i.get(c);
+        const { probs } = this.roleProbs(ci);
+        return ROLES.map((r, i) => {
+          const seen = this.E.playerChampSets[this.g.roster[side][r]];
+          return Math.log(probs[i]) + (seen && seen.has(ci) ? 1 : 0);
+        });
+      });
+      let best = -Infinity, assignment = [];
+      function visit(order, total) {
+        if (order.length === free.length) {
+          const rounded = Math.round(total * 1e10);
+          if (rounded > best) { best = rounded; assignment = order; }
+          return;
+        }
+        for (const r of roles) {
+          if (!order.includes(r)) visit([...order, r], total + scores[order.length][ROLE_IDX[r]]);
+        }
+      }
+      visit([], 0);
+      return Object.fromEntries(champs.map(c => [c, fixed[c] || assignment[free.indexOf(c)]]));
     }
 
     mainRole(ci) {
@@ -1162,7 +1423,7 @@
     matchup(ci, ei) {
       const idx = ci * this.E.nChamps + ei;
       const n = this.E.munMat[idx];
-      return [this.E.muxMat[idx] / (n + 10), this.E.mugdMat[idx] / (n + 10) / 1000];
+      return [this.E.muxMat[idx] / (n + 10), this.E.mugdMat[idx] / (this.E.mugdnMat[idx] + 10) / 1000];
     }
 
     coLift(mat, ci, ai, roleIdx) {
@@ -1363,7 +1624,7 @@
       const h2hPn = (ts && ts.h2hpick_n[opp]) || 0;
       f.h2h_pick = Math.log((h2hP + 3 * mTeam) / (h2hPn + 3));
       const oppBan = (os && os.tban[ci]) ? os.tban[ci][0] : 0;
-      f.opp_bans_it = Math.log((oppBan + 4 * mb) / 4);
+      f.opp_bans_it = Math.log((oppBan + 4 * mb) / ((os ? os.tn[0] : 0) + 4));
 
       const cs = this.S.c;
       const cpv = cs.cp[ci];
@@ -1508,7 +1769,7 @@
       const h2hBn = (ts && ts.h2hban_n[opp]) || 0;
       f.h2h_ban = Math.log((h2hB + 3 * mb) / (h2hBn + 3));
       const oppBan = (os && os.tban[ci]) ? os.tban[ci][0] : 0;
-      f.o_bans_it = Math.log((oppBan + 4 * mb) / 4);
+      f.o_bans_it = Math.log((oppBan + 4 * mb) / ((os ? os.tn[0] : 0) + 4));
 
       f.o_comp_coh = this.coh(ci, this.other);
       f.my_comp_threat = this.coh(ci, this.side);

@@ -371,7 +371,7 @@ select, input[type=search] {
   </section>
 </div>
 
-<script src="./engine.js"></script>
+<script src="./engine.js?v=7"></script>
 <script>
 "use strict";
 const ROLE_KO = { Top: "탑", Jungle: "정글", Mid: "미드", Bot: "원딜", Support: "서폿" };
@@ -494,7 +494,7 @@ function sideOf(team) { return S.game.blue === team ? "blue" : "red"; }
 function teamAt(step) { return S.meta.order[step][1] === "blue" ? S.game.blue : S.game.red; }
 function req() {
   return { blue: S.game.blue, red: S.game.red, map_blue: S.game.map_blue, best_of: S.bestOf, league: S.league,
-           history: S.history, actions: S.game.actions.map((a) => ({ c: a.c, role: a.role })),
+           history: S.history, actions: S.game.actions.map((a) => ({ c: a.c, role: a.role, auto: a.by === "opp" })),
            rosters: { [S.me]: S.rosters[S.me], [S.opp]: S.rosters[S.opp] } };
 }
 function winsOf(team) { return S.history.filter((h) => h.winner === team).length; }
@@ -506,6 +506,11 @@ async function advance() {
   catch (e) { S.busy = false; S.err = e.message; $("thinking").textContent = "오류: " + e.message; render(); return; }
   S.err = null;
   S.res = res;
+  // 자동 픽은 후속 픽으로 포지션이 달라질 수 있다. 화면과 다음 세트 이력에 같은 배정을 쓴다.
+  if (res.picks) S.game.actions.forEach((a, i) => {
+    const [kind, side] = S.meta.order[i];
+    if (kind === "P") a.role = res.picks[side][a.c];
+  });
   if (res.done) { S.busy = false; endGame(); render(); return; }
   if (res.team === S.opp) {
     $("thinking").textContent = "상대 팀이 고르는 중…";
@@ -594,7 +599,7 @@ function renderWin(w) {
   const t = mine(w.team_only) * 100, d = mine(w.full) * 100 - t;
   const e = w.eval;
   box.append(
-    el("div", { class: "wnote", text: `팀 전력·진영만 보면 ${S.me} ${t.toFixed(1)}%이고, 이번 밴픽이 ${d >= 0 ? "+" : "−"}${Math.abs(d).toFixed(1)}%p를 ${d >= 0 ? "더했습니다" : "깎았습니다"}.` }),
+    el("div", { class: "wnote", text: `팀·선수 전력과 진영만 보면 ${S.me} ${t.toFixed(1)}%이고, 이번 밴픽이 ${d >= 0 ? "+" : "−"}${Math.abs(d).toFixed(1)}%p를 ${d >= 0 ? "더했습니다" : "깎았습니다"}.` }),
     el("div", { class: "wnote", text: `참고: 2026년 경기로 검증한 승리 팀 적중률은 밴픽만 ${pc0(e.draft.all.acc)} (LCK ${pc0(e.draft.lck.acc)}), 팀 반영 ${pc0(e.full.all.acc)} (LCK ${pc0(e.full.lck.acc)})입니다. 50%가 동전 던지기 수준이라 밴픽만 본 승률은 가볍게 보세요.` }));
 }
 function setWinner(team) {
@@ -793,7 +798,7 @@ function renderPred() {
 async function init() {
   try {
     $("dataInfo").textContent = "모델·통계 데이터 불러오는 중…";
-    ENG = await DraftEngine.loadFromUrl("./bundle.json.gz", (got, total) => {
+    ENG = await DraftEngine.loadFromUrl("./bundle.json.gz?v=7", (got, total) => {
       const p = Math.min(100, Math.round((got / total) * 100));
       $("dataInfo").textContent = `모델·통계 데이터 불러오는 중… ${p}% (${(got / 1e6).toFixed(1)}/${(total / 1e6).toFixed(1)}MB)`;
     });
