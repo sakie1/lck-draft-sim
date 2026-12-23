@@ -1,0 +1,107 @@
+#views { align-self: center; }
+.fm-link { border: 0; padding: 0; background: none; text-align: left; font-weight: 600; }
+.roster .fm-link { padding: 5px; color: var(--me); }
+.fm-person > .sub span { white-space: nowrap; }
+.fm-link:hover { text-decoration: underline; }
+.pick-slot .fm-link { display: block; max-width: 100%; font-weight: 400; }
+#fmView { max-width: 1280px; margin-inline: auto; font-variant-numeric: tabular-nums; }
+#fmContent, #fmProfile { display: grid; gap: 12px; grid-template-columns: minmax(0,1fr); }
+.fm-line, .fm-heading, .fm-legend, .fm-signatures > div { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.fm-line { flex-wrap: wrap; }
+#fmRoles { margin-right: auto; }
+#fmTeams { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; margin-top: 12px; }
+.fm-selector { display: grid; grid-template-columns: auto minmax(0,1.5fr) minmax(0,1fr); gap: 8px; align-items: center; }
+#fmView select { min-width: 0; width: 100%; }
+#fmView #fmLeague { width: auto; }
+.fm-A { --accent: var(--me); --tint: var(--wash-me); }
+.fm-B { --accent: var(--opp); --tint: var(--wash-opp); }
+.fm-hero { display: grid; grid-template-columns: minmax(0,1fr) minmax(280px,32%) minmax(0,1fr); align-items: center; gap: 12px; padding: 18px 24px; }
+.fm-solo .fm-hero { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.fm-radar svg { width: 100%; max-height: 300px; display: block; }
+.fm-heading { margin: 2px 0; flex-wrap: wrap; }
+.fm-person { min-width: 0; }
+.fm-person strong { font-size: 23px; line-height: 1.2; overflow-wrap: anywhere; }
+.fm-total { color: var(--accent); font-size: 20px; font-weight: 750; }
+.fm-traits { display: flex; gap: 5px; flex-wrap: wrap; margin: 12px 0; }
+.fm-traits span { border-radius: 5px; padding: 3px 7px; background: var(--tint); font-size: 12px; font-weight: 600; }
+.fm-facts { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; }
+.fm-facts > div { padding: 7px 2px; text-align: center; background: var(--plane); border-radius: 6px; }
+.fm-signatures { margin-top: 10px; font-size: 13px; }
+.fm-signatures > div { padding: 3px 0; flex-wrap: wrap; }
+.fm-signatures b { font-weight: 550; }
+.fm-legend { padding-inline: 4px; }
+.fm-legend b { display: flex; align-items: center; gap: 6px; }
+.fm-legend b::before { content: ""; width: 10px; height: 10px; border-radius: 3px; background: var(--accent); }
+.fm-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; }
+.fm-row { display: grid; grid-template-columns: 1fr minmax(130px,1.65fr) 1fr; gap: 6px; text-align: center; font-size: 13px; padding: 7px 0; align-items: center; }
+.fm-solo .fm-row { grid-template-columns: 1fr 1fr; text-align: left; }
+.fm-row:first-child { font-weight: 700; font-size: 15px; border-bottom: 1px solid var(--grid); padding-top: 0; margin-bottom: 4px; }
+.fm-row:last-child { padding-bottom: 0; }
+.fm-value { position: relative; padding: 3px 0 3px 4px; text-align: left; font-weight: 650; }
+.fm-value::after { content: ""; position: absolute; bottom: 0; left: 0; border-radius: 2px; width: var(--width); height: 3px; background: var(--accent); }
+.fm-value:last-child { text-align: right; padding: 3px 4px 3px 0; }
+.fm-value:last-child::after { left: auto; right: 0; }
+#fmMethod { color: var(--ink2); font-size: 13px; line-height: 1.7; }
+#fmMethod summary { cursor: pointer; color: var(--ink); font-weight: 600; }
+#fmMethod h3 { margin: 18px 0 6px; color: var(--ink); font-size: 14px; }
+#fmMethod table { border-collapse: collapse; width: 100%; max-width: 650px; color: var(--ink); }
+#fmMethod :is(th,td) { border-bottom: 1px solid var(--grid); padding: 5px 2px; text-align: right; }
+#fmMethod th:first-child { text-align: left; }
+#fmMethod thead { background: var(--wash-me); }
+@media (max-width: 480px) {
+  #fmMethod table { font-size: clamp(10px, 3vw, 12px); }
+  #fmMethod :is(th,td) { padding-inline: 0; }
+}
+#fmRank h2 { margin: 0 auto 0 0; }
+#fmRank table { width: 100%; border-collapse: collapse; text-align: center; }
+#fmRank th, #fmRank td { padding: 8px; border-bottom: 1px solid var(--grid); }
+#fmRank th { font-size: 12px; font-weight: 550; color: var(--ink2); }
+#fmRank :is(th,td):nth-child(2) { text-align: left; width: 48%; overflow-wrap: anywhere; }
+.fm-sort { font-weight: 700; background: var(--wash-me); }
+.fm-add { padding: 5px 10px; background: var(--tint); font-weight: 600; }
+.fm-add + .fm-add { margin-left: 4px; }
+@media (max-width: 950px) {
+  .fm-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .fm-hero { padding: 12px; grid-template-columns: minmax(0,1fr) 32% minmax(0,1fr); }
+  .fm-facts .sub { font-size: 11px; }
+  .fm-selector { grid-template-columns: auto minmax(0,1fr); }
+  .fm-selector select:last-child { grid-column: 2; }
+}
+@media (max-width: 740px) {
+  .fm-hero { grid-template-columns: repeat(2,minmax(0,1fr)); align-items: start; }
+  .fm-radar { grid-area: 2 / 1 / 3 / -1; }
+  .fm-radar svg { max-height: 248px; }
+  .fm-solo .fm-hero { grid-template-columns: minmax(0,1fr); }
+}
+@media (max-width: 640px) {
+  #views { grid-column: 1 / -1; grid-row: 3; margin-top: 6px; }
+  #newSeries { grid-column: 2; grid-row: 1; }
+  #fmView .fm-line { display: grid; grid-template-columns: auto 1fr; }
+  #fmRoles, #fmMode, #fmSearch { grid-column: 1 / -1; }
+  #fmScale { grid-column: 2; grid-row: 1; }
+  #fmRank label { grid-column: 2; grid-row: 1; text-align: right; font-size: 12px; }
+  #fmRank h2 { font-size: 13px; }
+  #fmSearch { min-width: 0; width: 100%; }
+  #fmTeams { gap: 10px; margin-top: 8px; }
+  .fm-selector { gap: 5px; }
+  #fmView select { padding-inline: 3px; }
+  .fm-grid { grid-template-columns: minmax(0,1fr); gap: 8px; }
+  .fm-hero { padding: 10px; gap: 10px; }
+  .fm-person strong { font-size: 19px; }
+  .fm-heading { gap: 3px; }
+  .fm-total { font-size: 16px; }
+  .fm-traits { margin: 8px 0; align-content: start; }
+  #fmProfile:not(.fm-solo) .fm-traits { min-height: 45px; }
+  .fm-traits span { font-size: 11px; padding: 2px 4px; }
+  .fm-facts { display: block; }
+  .fm-facts > div { display: flex; align-items: center; justify-content: space-between; padding: 3px 5px; font-size: 12px; }
+  .fm-person .sub { font-size: 11px; }
+  .fm-signatures > div { gap: 0 4px; }
+  .fm-signatures { font-size: 12px; }
+  .fm-legend .seg { width: 52%; }
+  #fmRank table { font-size: 13px; }
+  #fmRank th, #fmRank td { padding: 7px 3px; }
+  #fmRank :is(th,td):last-child { white-space: nowrap; }
+  #fmRank :is(th,td):nth-child(2) { width: auto; }
+  .fm-add { padding: 7px 9px; }
+}

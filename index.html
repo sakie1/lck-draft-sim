@@ -6,7 +6,6 @@
 <meta name="theme-color" content="#f9f9f9" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0b0b0b" media="(prefers-color-scheme: dark)">
 <title>LCK 밴픽 시뮬레이터</title>
-<link rel="manifest" href="./manifest.json">
 <style>
 .app {
   color-scheme: light;
@@ -68,7 +67,7 @@ select, input[type=search] {
 /* 설정 */
 #setup .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px 22px; }
 #setup label { display: block; font-size: 12px; color: var(--ink2); margin-bottom: 4px; }
-.roster { display: grid; grid-template-columns: 44px 1fr; gap: 4px 8px; align-items: center; margin-top: 8px; font-size: 13px; }
+.roster { display: grid; grid-template-columns: 44px minmax(0,1fr) auto; gap: 4px 8px; align-items: center; margin-top: 8px; font-size: 13px; }
 .roster select { width: 100%; }
 .setup-actions { display: flex; gap: 10px; align-items: center; margin-top: 16px; flex-wrap: wrap; }
 .err { color: var(--danger); font-size: 13px; }
@@ -190,7 +189,7 @@ select, input[type=search] {
   /* 설정 */
   #setup .grid { grid-template-columns: 1fr; gap: 16px; }
   #setup select { width: 100%; }
-  .roster { grid-template-columns: 40px 1fr; gap: 6px 8px; }
+  .roster { grid-template-columns: 40px minmax(0,1fr) auto; gap: 6px 8px; }
   .setup-actions button { flex: 1; padding: 13px; font-size: 16px; }
 
   /* 상태 줄과 순서표 */
@@ -260,16 +259,23 @@ select, input[type=search] {
   .confirm button.primary { padding: 11px 18px; font-size: 15px; }
 }
 </style>
+<link rel="stylesheet" href="./fm.css">
+<link rel="manifest" href="./manifest.json">
 </head>
 <body>
 <div class="app">
   <header>
     <h1>LCK 밴픽 시뮬레이터</h1>
+    <nav class="seg" id="views" aria-label="화면 선택">
+      <button data-v="draft" aria-pressed="true" aria-controls="draftView">밴픽 시뮬레이터</button>
+      <button data-v="fm" aria-pressed="false" aria-controls="fmView">선수 FM 능력치</button>
+    </nav>
     <span class="sub" id="dataInfo">불러오는 중…</span>
     <span class="spacer"></span>
     <button id="newSeries" hidden>새 시리즈</button>
   </header>
 
+  <main id="draftView">
   <!-- 1. 설정 -->
   <section id="setup" class="card">
     <h2>시리즈 설정</h2>
@@ -312,7 +318,7 @@ select, input[type=search] {
       </div>
     </div>
     <div class="setup-actions">
-      <button class="primary" id="startBtn" disabled>모델 불러오는 중…</button>
+      <button class="primary" id="startBtn">시작</button>
       <span class="err" id="setupErr"></span>
     </div>
   </section>
@@ -369,9 +375,62 @@ select, input[type=search] {
       </div>
     </div>
   </section>
+  </main>
+  <section id="fmView" hidden aria-label="선수 FM 능력치">
+    <div id="fmStatus" role="status" class="card">선수 기록을 불러오는 중…</div>
+    <div id="fmContent" hidden>
+      <div class="card fm-controls">
+        <div class="fm-line">
+          <select id="fmLeague" aria-label="리그"></select>
+          <div id="fmRoles" class="seg" role="group" aria-label="포지션"></div>
+          <div id="fmScale" class="seg" role="group" aria-label="능력치 척도">
+            <button data-v="fm">FM 1–20</button><button data-v="card">60–98</button>
+          </div>
+          <div id="fmMode" class="seg" role="group" aria-label="보기 방식">
+            <button data-v="compare">1:1 비교</button><button data-v="solo">단독 시트</button><button data-v="rank">포지션 랭킹</button>
+          </div>
+        </div>
+        <div id="fmTeams"></div>
+      </div>
+      <div id="fmProfile"></div>
+      <section class="card" id="fmRank" hidden>
+        <div class="fm-line">
+          <h2 id="fmRankTitle"></h2>
+          <input type="search" id="fmSearch" aria-label="선수 또는 팀 검색" placeholder="선수 또는 팀 검색" autocomplete="off">
+          <label><input type="checkbox" id="fmAllRoles"> 모든 포지션</label>
+        </div>
+        <p class="sub">선수 이름을 누르면 단독 시트가 열립니다. A 또는 B를 누르면 같은 포지션에서 두 선수를 비교합니다.</p>
+        <table>
+          <thead><tr><th>순위</th><th>선수 · 소속</th><th class="d-only">세트</th><th>CA</th><th>OVR</th><th>비교</th></tr></thead>
+          <tbody id="fmRows"></tbody>
+        </table>
+        <p id="fmEmpty" hidden>검색 결과가 없습니다.</p>
+      </section>
+      <details class="card" id="fmMethod">
+        <summary>산정 방식과 기록 범위</summary>
+        <p id="fmCoverage"></p>
+        <p id="fmSamples" hidden></p>
+        <p>팀은 마지막 출전 기준이며 팀을 옮긴 선수의 기록은 합산했습니다. 마지막 출전 명단에 있어도 기준 미달이면 점수를 표시하지 않습니다. 개별 지표의 기록이 없으면 —로 표시하고 종합할 때 포지션 평균을 적용합니다.</p>
+        <h3>국제전으로 본 리그별 상대 강도</h3>
+        <p id="fmInternational"></p>
+        <table aria-label="리그별 국제전 전적과 기준 Elo">
+          <thead><tr><th>리그</th><th>세트</th><th>승–패</th><th>승률</th><th>Elo</th><th>보정값</th></tr></thead>
+          <tbody id="fmStrength"></tbody>
+        </table>
+        <p>당시 PCS·VCS 팀은 LCP로 묶고, 라틴아메리카(LLA)는 별도 상대로 계산했습니다. 같은 권역끼리의 경기는 제외했습니다. 전적과 승률은 실제 집계값입니다. 리그 Elo는 상대와 연도별 가중치를 반영한 브래들리–테리 모형으로 추정하고, 표본이 작은 리그의 추정치가 과도하게 벌어지지 않도록 조정했습니다.</p>
+        <p id="fmAdjustment"></p>
+        <p>팀은 소속 리그 Elo에서 출발합니다. 개인 지표에는 세트 직전 상대 팀의 Elo를 반영합니다. 동료와 상대의 실력을 이미 감안한 지표에는 출전 당시의 소속 리그 기준을 적용합니다. 챔피언 폭과 주력 픽 밴 압박은 보정에서 제외합니다.</p>
+        <h3>능력치와 종합 점수</h3>
+        <p>리그 필터는 표시 대상만 바꿉니다. 같은 포지션에서 구한 표준점수에 난도를 반영하고, 세 지표의 평균으로 각 영역을 계산합니다. 표준점수 0은 FM 13점, 카드 78점입니다. CA와 OVR은 여섯 영역의 포지션별 가중평균에 동료와 상대를 감안한 개인 기여도를 20% 반영합니다. 특성은 영역마다 가장 높은 지표 중 FM 16 이상에서 최대 세 개를 고릅니다.</p>
+        <p>포지션과 사용 챔피언을 기준으로 경기 지표를 보정하고 15분 격차에는 상대 챔피언도 반영했습니다. 골드 차에서 CS와 겹치는 효과는 절반 덜어냈습니다. 15분 킬·데스와 와드 설치·제거는 기록이 있는 경기만 집계했습니다. 서포터의 아군 원딜 골드 차는 양 팀 원딜이 평소 벌리는 격차를 뺀 값입니다.</p>
+        <p>시즌 다양성과 통산 활용 폭은 각각 20세트와 최대 100세트를 뽑았을 때 기대되는 챔피언 수입니다. 비주류 픽 승리는 포지션 내 픽 비율 3% 미만인 챔피언으로 기대보다 얼마나 더 이겼는지 나타냅니다. 주력 픽 밴 압박은 상대가 같은 패치·밴픽 순서·단계의 평균보다 주력 픽을 얼마나 더 밴했는지 나타냅니다.</p>
+        <p>승패가 들어가는 지표에서는 동료 4명과 상대 5명의 전력으로 추정한 기대 승률을 뺐습니다. 통산 기록은 2020~2026년 수집 대회에 한하며 국제전·PO는 월즈, MSI, 퍼스트 스탠드와 플레이오프를 집계했습니다. FM 점수는 밴픽 추천과 기존 예상 승률 계산에 쓰이지 않습니다.</p>
+      </details>
+    </div>
+  </section>
 </div>
 
-<script src="./engine.js?v=7"></script>
+<script id="staticEngine" src="./engine.js?v=11" data-bundle="./bundle.json.gz?v=11"></script>
 <script>
 "use strict";
 const ROLE_KO = { Top: "탑", Jungle: "정글", Mid: "미드", Bot: "원딜", Support: "서폿" };
@@ -419,16 +478,24 @@ function icon(c, cls = "ic") {
 const ko = (c) => (S.champ[c] && S.champ[c].ko) || c;
 const pct = (p) => (p >= 0.1 ? (p * 100).toFixed(0) : (p * 100).toFixed(1)) + "%";
 
+const staticEngine = $("staticEngine");
 let ENG = null;
 async function api(path, body) {
-  if (!ENG) throw new Error("모델이 아직 준비되지 않았습니다.");
-  if (path === "/api/meta") return ENG.meta();
-  if (path === "/api/step") {
-    // UI가 먼저 그려지도록 한 프레임 양보한 뒤 로컬 엔진으로 즉시 계산
-    await new Promise((r) => setTimeout(r, 0));
-    return ENG.step(body);
+  if (staticEngine) {
+    if (!ENG) throw new Error("모델이 아직 준비되지 않았습니다.");
+    if (path === "/api/meta") return ENG.meta();
+    if (path === "/api/step") {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return ENG.step(body);
+    }
+    throw new Error("알 수 없는 요청: " + path);
   }
-  throw new Error("알 수 없는 요청: " + path);
+  let r, j = null;
+  try { r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}); }
+  catch (e) { throw new Error("서버에 연결할 수 없습니다. 맥에서 서버가 켜져 있는지, Tailscale이 연결돼 있는지 확인하세요."); }
+  try { j = await r.json(); } catch (e) { j = null; }
+  if (!r.ok || !j) throw new Error((j && j.error) || `서버 응답 오류 (${r.status})`);
+  return j;
 }
 
 // ---------------------------------------------------------------- 설정
@@ -473,9 +540,11 @@ function renderRosters() {
       for (const o of team.options[r]) sel.append(el("option", { value: o.id, text: o.name }));
       sel.value = S.rosters[team.name][r];
       sel.addEventListener("change", () => { S.rosters[team.name][r] = sel.value; });
-      div.append(el("span", { class: "sub", text: ROLE_KO[r] }), sel);
+      div.append(el("span", { class: "sub", text: ROLE_KO[r] }), sel,
+        el("button", { class: "fm-link sub", text: "FM", "aria-label": team.name + " " + ROLE_KO[r] + " FM 능력치",
+          onclick: () => openFM(team.name, r) }));
     }
-    div.append(el("span"), el("span", { class: "sub", text: `2026 ${team.games}세트 · 마지막 ${team.last}` }));
+    div.append(el("span"), el("span", { class: "sub", style: "grid-column: 2 / -1", text: `2026 ${team.games}세트 · 마지막 ${team.last}` }));
   }
   const a = S.teams[S.me], b = S.teams[S.opp];
   if (a && b) $("lgSel").value = a.league === "LCK" && b.league === "LCK" ? "LCK" : (a.league === b.league && ["LPL","LEC","LCS","LCP"].includes(a.league) ? a.league : "INTL");
@@ -693,7 +762,8 @@ function renderTeam(id, team) {
     const a = acts[i];
     const slot = el("div", { class: "pick-slot" + (i === step ? " now" : "") });
     if (a && a.c) {
-      slot.append(icon(a.c), el("div", {}, el("div", { class: "nm", text: ko(a.c) }), el("div", { class: "pl", text: `${ROLE_KO[a.role]} · ${pname(a.role)}` })),
+      slot.append(icon(a.c), el("div", {}, el("div", { class: "nm", text: ko(a.c) }), el("button", { class: "pl fm-link", text: `${ROLE_KO[a.role]} · ${pname(a.role)}`, title: "FM 능력치 보기",
+          onclick: () => openFM(team, a.role) })),
         el("div", { class: "meta" }, ...(a.by === "opp" ? ["모델 ", el("span", { class: "d-only", text: "확률 " }), `${pct(a.p)} · ${a.rank}위`]
           : a.rank ? [el("span", { class: "d-only", text: "우리 기준 " }), `모델 ${a.rank}위`] : [])));
     } else {
@@ -740,7 +810,7 @@ function renderConfirm() {
   const msg = (strong, ...sub) => el("div", { class: "msg" }, el("strong", { text: strong }), sub.length ? el("span", { class: "sub" }, ...sub) : null);
   const undoBtn = () => el("button", { class: "m-only", text: "되돌리기", disabled: S.busy || !acts.some((a) => a.by === "me"), onclick: undo });
   if (S.err) {
-    box.append(msg("오류", S.err), undoBtn(), el("button", { class: "primary", text: "다시 시도", onclick: () => { S.err = null; advance(); } }));
+    box.append(msg(staticEngine ? "오류" : "연결 오류", S.err), undoBtn(), el("button", { class: "primary", text: "다시 시도", onclick: () => { S.err = null; advance(); } }));
     return;
   }
   if (!res) { box.append(msg("불러오는 중…")); return; }
@@ -796,27 +866,34 @@ function renderPred() {
 
 // ---------------------------------------------------------------- 시작
 async function init() {
-  try {
-    $("dataInfo").textContent = "모델·통계 데이터 불러오는 중…";
-    ENG = await DraftEngine.loadFromUrl("./bundle.json.gz?v=7", (got, total) => {
-      const p = Math.min(100, Math.round((got / total) * 100));
-      $("dataInfo").textContent = `모델·통계 데이터 불러오는 중… ${p}% (${(got / 1e6).toFixed(1)}/${(total / 1e6).toFixed(1)}MB)`;
-    });
-    S.meta = ENG.meta();
-  } catch (e) {
-    const fileHint = location.protocol === "file:"
-      ? " (파일 직접 열기에서는 브라우저가 데이터 로딩을 차단합니다. GitHub Pages 등 웹 주소로 열어 주세요.)"
-      : "";
-    $("dataInfo").textContent = "데이터를 불러오지 못했습니다: " + e.message + fileHint;
-    $("startBtn").textContent = "불러오기 실패";
-    return;
+  if (staticEngine) {
+    $("startBtn").disabled = true;
+    $("startBtn").textContent = "모델 불러오는 중…";
+    try {
+      $("dataInfo").textContent = "모델·통계 데이터 불러오는 중…";
+      ENG = await DraftEngine.loadFromUrl(staticEngine.dataset.bundle, (got, total) => {
+        const p = Math.min(100, Math.round((got / total) * 100));
+        $("dataInfo").textContent = `모델·통계 데이터 불러오는 중… ${p}% (${(got / 1e6).toFixed(1)}/${(total / 1e6).toFixed(1)}MB)`;
+      });
+      S.meta = ENG.meta();
+    } catch (e) {
+      const fileHint = location.protocol === "file:"
+        ? " (파일 직접 열기에서는 브라우저가 데이터 로딩을 차단합니다. GitHub Pages 등 웹 주소로 열어 주세요.)"
+        : "";
+      $("dataInfo").textContent = "데이터를 불러오지 못했습니다: " + e.message + fileHint;
+      $("startBtn").textContent = "불러오기 실패";
+      return;
+    }
+    $("startBtn").disabled = false;
+    $("startBtn").textContent = "시작";
+  } else {
+    try { S.meta = await api("/api/meta"); }
+    catch (e) { $("dataInfo").textContent = "서버에 연결하지 못했습니다: " + e.message; return; }
   }
-  $("startBtn").disabled = false;
-  $("startBtn").textContent = "시작";
   for (const c of S.meta.champions) S.champ[c.c] = c;
   for (const t of S.meta.teams) S.teams[t.name] = t;
   buildPool();
-  $("dataInfo").textContent = `패치 ${S.meta.patch} · 경기 데이터 ~${S.meta.data_until} · 브라우저 단독 실행`;
+  $("dataInfo").textContent = `패치 ${S.meta.patch} · 경기 데이터 ~${S.meta.data_until} · ${staticEngine ? "브라우저 단독 실행" : "모델 " + S.meta.model.file}`;
   fillTeams();
   $("meSel").addEventListener("change", () => { S.me = $("meSel").value; renderRosters(); });
   $("oppSel").addEventListener("change", () => { S.opp = $("oppSel").value; renderRosters(); });
@@ -857,11 +934,13 @@ async function init() {
   $("winOpp").addEventListener("click", () => setWinner(S.opp));
   $("nextBtn").addEventListener("click", () => { newGame(S.nextFirst, S.nextMap); window.scrollTo({ top: 0, behavior: "smooth" }); advance(); });
   document.addEventListener("keydown", (e) => {
+    if ($("draftView").hidden || e.target.closest("#views, .fm-link")) return;
     if (e.key === "Enter" && S.sel && document.activeElement.tagName !== "SELECT") confirmSel();
     if (e.key === "Escape" && S.sel) { S.sel = null; render(); }
   });
 }
 init();
 </script>
+<script src="./fm.js"></script>
 </body>
 </html>

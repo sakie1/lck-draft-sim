@@ -263,10 +263,10 @@
       this.win = bundle.win;
       const extra = this.model.extra;
       // Do not silently mix the live, per-game policy with a frozen residual table.
-      if (bundle.v === 6 && (extra || !this.model.stage ||
+      if ([6, 10, 11].includes(bundle.v) && (extra || !this.model.stage ||
           this.model.stage.through !== this.model.calibration.through ||
           this.model.stage.through !== bundle.meta.data_until)) {
-        throw new Error("v6 정책과 일일 통계 마감일을 확인하세요.");
+        throw new Error("정책과 일일 통계 마감일을 확인하세요.");
       }
       if (extra?.f32le) {
         // 월별 OOF 잔차표는 한 번만 복원한다. 브라우저의 바이트 순서와 무관하다.
@@ -313,6 +313,10 @@
         }
         return arr;
       };
+      if (this.model.strategies?.includes("S3")) {
+        this.clearLane = expandPair(this.model.clear.lane, -1);
+        this.clearCross = expandPair(this.model.clear.cross, -1);
+      }
       this.coMat = expandPair(this.S.pairs.co);     // == synn
       this.synxMat = expandPair(this.S.pairs.synx);
       this.munMat = expandPair(this.S.pairs.mun);   // == ce
@@ -487,6 +491,8 @@
       for (const c of g.locked) unavailable.add(c);
 
       const ctx = new Context(this, g, stepIdx, picks, bans, rolesTaken, Number(req.best_of || 5), unavailable);
+      if (this.model.flex) ctx.initFlex(fixed);
+      if (this.model.strategies) ctx.prefix = actions;
       const pool = [];
       for (let i = 0; i < this.nChamps; i++) {
         const c = this.champNames[i];
@@ -596,12 +602,17 @@
       const rows = [];
       for (let i = 0; i < pool.length; i++) {
         const c = pool[i];
-        const res = ctx.kind === "P" ? ctx.pickFeatures(c) : ctx.banFeatures(c);
+        const side = ctx.kind === "P" ? ctx.side : ctx.other;
+        const ci = this.c2i.get(c);
+        const view = ctx.flex ? ctx.flexView(ci, side) : ctx;
+        const res = ctx.kind === "P" ? view.pickFeatures(c) : view.banFeatures(c);
+        if (res && ctx.flex) ctx.flexFeatures(ci, side, res.f);
         if (res === null) continue;
         names.push(c);
         roles.push(res.role);
         rows.push(res.f);
       }
+      if (this.model.strategies) ctx.strategyFeatures(names, roles, rows);
       const nRows = names.length;
       // 행 우선 flat Float64Array (이후 float32로 캐스팅)
       const X = new Float64Array(nRows * nCols);
@@ -1034,7 +1045,274 @@
       return out;
     }
 
+    // One pass over distinct public assignments. Conditioning on an empty role
+    // gives both the best prefix and the entropy of the remaining uncertainty.
+    initFlex(fixed) {
+      this.flexRoot = this;
+      this.flex = {};
+      this.views = new Map();
+      this.maxLifts = new Map();
+      for (const side of ["blue", "red"]) {
+        const locked = fixed[side];
+        const slots = ROLES.filter(r => !Object.values(locked).includes(r));
+        const champs = Object.keys(this.picks[side]), free = champs.filter(c => !locked[c]);
+        const scores = free.map(c => this.flexScores(this.E.c2i.get(c), side));
+        const st = this.flex[side] = { bestExisting: -Infinity, bestWithout: {}, order: {}, assigned: {},
+          open: new Float64Array(5), conditional: new Float64Array(5), cache: new Map() };
+        let z = 0, moment = 0, half = 0;
+        const visit = (order, s) => {
+          if (order.length < free.length) {
+            for (const r of slots) if (!order.includes(r)) {
+              visit([...order, r], s + scores[order.length][ROLE_IDX[r]]);
+            }
+            return;
+          }
+          const w = Math.exp(s);
+          z += w;
+          moment += w * s;
+          const remaining = slots.filter(r => !order.includes(r));
+          if (remaining.includes("Bot") !== remaining.includes("Support")) half += w;
+          if (Math.round(s * 1e10) > Math.round(st.bestExisting * 1e10)) st.bestExisting = s;
+          let mapping = null;
+          for (const r of remaining) {
+            const j = ROLE_IDX[r];
+            st.open[j] += w;
+            st.conditional[j] += w * s;
+            if (r in st.bestWithout && Math.round(s * 1e10) <= Math.round(st.bestWithout[r] * 1e10)) continue;
+            st.bestWithout[r] = s;
+            st.order[r] = [...order, r].map(a => ROLE_IDX[a]).join("");
+            if (!mapping) mapping = Object.fromEntries(champs.map(c => [c, locked[c] || order[free.indexOf(c)]]));
+            st.assigned[r] = mapping;
+          }
+        };
+        visit([], 0);
+        st.entropy = Math.max(0, Math.log(z) - moment / z);
+        st.half = half / z;
+        st.hardHalf = +(this.rolesTaken[side].has("Bot") !== this.rolesTaken[side].has("Support"));
+        for (let j = 0; j < 5; j++) {
+          const mass = st.open[j];
+          st.conditional[j] = mass ? Math.max(0, Math.log(mass) - st.conditional[j] / mass) : 0;
+          st.open[j] /= z;
+        }
+      }
+    }
+
+    flexScores(ci, side) {
+      const { probs } = this.roleProbs(ci);
+      return ROLES.map((r, i) =>
+        Math.log(probs[i]) + (this.E.playerChampSets[this.g.roster[side][r]]?.has(ci) ? 1 : 0));
+    }
+
+    chooseFlex(ci, side) {
+      const st = this.flex[side];
+      if (st.cache.has(ci)) return st.cache.get(ci);
+      const { probs, tot } = this.roleProbs(ci);
+      const scores = this.flexScores(ci, side);
+      let role = null, best = -Infinity;
+      for (const r in st.bestWithout) {
+        const total = Math.round((scores[ROLE_IDX[r]] + st.bestWithout[r]) * 1e10);
+        if (total > best || (total === best && st.order[r] < st.order[role])) {
+          role = r;
+          best = total;
+        }
+      }
+      const result = { role, scores, rp: role ? probs[ROLE_IDX[role]] : 0, tot };
+      st.cache.set(ci, result);
+      return result;
+    }
+
+    flexView(ci, side) {
+      const root = this.flexRoot;
+      const { role } = this.chooseFlex(ci, side);
+      if (!role || !root.rolesTaken[side].has(role)) return root;
+      const key = side + role;
+      if (!root.views.has(key)) {
+        const v = Object.create(root);
+        const mapping = root.flex[side].assigned[role];
+        v.picks = { ...root.picks, [side]: mapping };
+        v.pickPairs = { ...root.pickPairs, [side]: Object.entries(mapping).map(
+          ([c, r]) => [root.E.c2i.get(c), r, ROLE_IDX[r]]) };
+        v.rolesTaken = { ...root.rolesTaken, [side]: new Set(Object.values(mapping)) };
+        v._cache = new Map();
+        v._roleOrder = { ...root._roleOrder, [side]: v._roleOrderProbs(side) };
+        root.views.set(key, v);
+      }
+      return root.views.get(key);
+    }
+
+    // Same order and masks as strategies_v11.features. Only the public prefix
+    // is available here, including skipped bans in their original slots.
+    strategyFeatures(names, roles, rows) {
+      const tags = this.E.model.strategies;
+      const step = this.step, { E, M } = this;
+      const own = this.flex[this.side].open, enemy = this.flex[this.other].open;
+      const solo = r => r === "Top" || r === "Mid";
+      const ids = names.map(c => E.c2i.get(c));
+      const bans = (start, stop) => {
+        const result = { blue: [], red: [] };
+        for (let i = start; i < Math.min(stop, step); i++) {
+          const ci = E.c2i.get(this.prefix[i]?.c);
+          if (ci !== undefined && this.roleProbs(ci).tot > 0) result[ORDER[i][1]].push(this.mainRole(ci));
+        }
+        return [result[this.side], result[this.other]];
+      };
+      const count = (rs, r) => rs.filter(t => t === r).length;
+      if (tags.includes("S1") && step >= 12 && step <= 17) {
+        const [a, b] = bans(12, 16);
+        rows.forEach((f, i) => {
+          const r = roles[i], j = ROLE_IDX[r];
+          if (step < 16) {
+            f.b2_prev_own_same_role = +(a[a.length - 1] === r);
+            f.b2_prev_opp_same_role = +(b[b.length - 1] === r);
+            f.b2_pinch_own = count(a, r);
+            f.b2_pinch_opp = count(b, r);
+            f.b2_pinch_x_open = f.b2_pinch_own * enemy[j];
+          } else {
+            f.r4_opp_pinched = count(b, r);
+            f.r4_pinch_contest = f.r4_opp_pinched * enemy[j] * own[j];
+          }
+        });
+      }
+      if (tags.includes("S2") && step >= 16) {
+        const fresh = new Map();
+        if (step === 19) for (const action of this.prefix.slice(17, 19)) {
+          if (action?.c) fresh.set(this.picks[this.other][action.c], E.c2i.get(action.c));
+        }
+        rows.forEach((f, i) => {
+          const r = roles[i], j = ROLE_IDX[r];
+          if (step === 16) {
+            let saved = 0;
+            for (const t of [0, 2]) if (t !== j) saved += own[t] * enemy[t];
+            f.r4_save_r5 = own[j] * ((1 - enemy[j]) * (1 + saved) - enemy[j] * solo(r));
+          } else if (step < 19) {
+            const [cp, blind] = this.S.c.cp[ids[i]] || [0, 0];
+            f.r5_exposed = enemy[j];
+            f.r5_exposed_blind = enemy[j] * (blind + 1) / (cp + blind + 2);
+            f.r5_exposed_solo = enemy[j] * solo(r);
+          } else if (fresh.has(r)) {
+            f.r5_fresh_counter = 1;
+            f.r5_fresh_counter_lift = this.coLift(E.munMat, ids[i], fresh.get(r), j);
+          }
+        });
+      }
+      if (tags.includes("S3") && step < 6) {
+        const [a, b] = bans(0, 6);
+        const tier = new Set(E.champNames.map((_, j) => j).filter(j => M.pres[j] > 0)
+          .sort((j, k) => M.pres[k] - M.pres[j]).slice(0, 6));
+        const left = ids.filter(j => tier.has(j)).length;
+        const tpick = this.S.teams[this.g.teams[this.side]]?.tpick || {};
+        const targets = ids.map(j => ({id: j, weight: (tpick[j]?.[0] || 0) + 4 * (M.pres[j] || 0) / M.G}))
+          .filter(t => t.weight > 0).sort((a, b) => b.weight - a.weight).slice(0, 3);
+        for (const t of targets) t.role = this.bestRole(t.id, this.side).role;
+        rows.forEach((f, i) => {
+          const ci = ids[i], r = this.roleProbs(ci).tot > 0 ? this.mainRole(ci) : null;
+          f.b1_role_ban_own = count(a, r);
+          f.b1_role_ban_opp = count(b, r);
+          let sum = 0, denominator = 0;
+          for (const t of targets) if (t.id !== ci) {
+            const mat = roles[i] === t.role ? E.clearLane : E.clearCross;
+            sum += mat[ci * E.nChamps + t.id] * t.weight;
+            denominator += t.weight;
+          }
+          f.b1_self_clear = sum / Math.max(1e-12, denominator);
+          f.b1_s_tier_open = left;
+          f.b1_s_tier_last = +(step >= 4 && tier.has(ci));
+          f.b1_s_tier_trade = left * f.b1_s_tier_last;
+        });
+      }
+      if (tags.includes("S4")) {
+        const legal = new Set(ids);
+        const pools = ROLES.map((_, r) => {
+          let total = 0, left = 0;
+          const tier = [];
+          for (let j = 0; j < E.nChamps; j++) {
+            const mass = M.role[j]?.[r] || 0;
+            if (!mass) continue;
+            total += mass;
+            if (legal.has(j)) {
+              left += mass;
+              tier.push({id: j, score: (M.pres[j] || 0) * (mass / (M.picks[j] || mass)) / M.G});
+            }
+          }
+          tier.sort((a, b) => b.score - a.score || cmpStrDesc(E.champNames[a.id], E.champNames[b.id]));
+          return {frac: total ? left / total : 1, gap: (tier[0]?.score || 0) - (tier[1]?.score || 0),
+                  top: new Set(tier.slice(0, 2).filter(t => t.score > 0).map(t => t.id))};
+        });
+        rows.forEach((f, i) => {
+          const p = pools[ROLE_IDX[roles[i]]];
+          f.role_meta_avail_frac = p.frac;
+          f.role_meta_tier_gap = p.gap;
+          f.role_cliff_urgency = p.top.has(ids[i]) ? 1 - p.frac : 0;
+        });
+      }
+    }
+
+    flexFeatures(ci, side, f) {
+      const variant = this.E.model.flex;
+      const st = this.flex[side], own = this.flex[this.side], opp = this.flex[this.other];
+      const { role, scores } = this.chooseFlex(ci, side);
+      const { probs } = this.roleProbs(ci);
+      const ri = ROLE_IDX[role];
+      f.flex_shift_cost = st.bestWithout[role] - st.bestExisting;
+      f.is_flex_slide = +this.rolesTaken[side].has(role);
+      f.soft_open_prob = Math.log(st.open[ri]);
+      f.soft_role_fit_sum = Math.log(probs.reduce((s, p, i) => s + p * st.open[i], 0));
+      if (variant.includes("2")) {
+        f.own_flex_entropy = own.entropy;
+        f.opp_flex_entropy = opp.entropy;
+        const weights = scores.map((s, i) => st.open[i] * Math.exp(s));
+        const total = weights.reduce((a, b) => a + b, 0);
+        let h = 0, compat = 0, sum = 0;
+        for (let i = 0; i < 5; i++) {
+          if (!weights[i]) continue;
+          const q = weights[i] / total;
+          h += q * (st.conditional[i] - Math.log(q));
+          const p = this.g.roster[side][ROLES[i]];
+          const n = this.S.players[p]?.pc[ci]?.[1] || 0;
+          const mass = probs[i] * st.open[i] * (1 - Math.exp(-n));
+          compat += 2 * sum * mass;
+          sum += mass;
+        }
+        f.flex_ambiguity_gain = h - st.entropy;
+        f.flex_pool_compat = compat;
+      }
+      if (!variant.includes("3")) return;
+      f.bot_half_own = own.half;
+      f.bot_half_opp = opp.half;
+      f.bot_half_own_hard = own.hardHalf;
+      f.bot_half_opp_hard = opp.hardHalf;
+      const half = this.flexView(ci, side).pickPairs[side].filter(([, r]) => BOT_PAIR[r]);
+      const complete = half.length === 1 && ri >= 3;
+      const lift = complete ? this.roleLift(ci, ri, half[0][0], half[0][2]) : 0;
+      if (this.kind === "P") {
+        let best = 0;
+        if (half.length === 1) {
+          const [a, r, i] = half[0], key = a * 5 + i;
+          if (!this.maxLifts.has(key)) {
+            let max = -Infinity;
+            for (const [b, j] of this.E.corList[key] || []) {
+              if (j === ROLE_IDX[BOT_PAIR[r]] && !this.unavailIdx.has(b))
+                max = Math.max(max, this.roleLift(b, j, a, i));
+            }
+            this.maxLifts.set(key, Number.isFinite(max) ? max : 0);
+          }
+          best = this.maxLifts.get(key);
+        }
+        f.completes_bot_duo = +complete;
+        f.max_duo_lift = best;
+        f.bot_split_synergy_gap = complete ? lift - best : 0;
+        f.bot_dependency_complete = complete ? best : 0;
+        f.bot_defer_upper = +(this.step < 12 && half.length === 1 && ri < 3);
+      } else if (this.step >= 12 && complete) {
+        const p = this.g.roster[side][role];
+        const n = this.S.players[p]?.pc[ci]?.[1] || 0;
+        f.opp_bot_pinch_duo = opp.half * lift;
+        f.opp_bot_pinch_pool = opp.half * (n / (this._availTotal(p, 1) + 1)) / this.poolEff(p);
+      }
+    }
+
     bestRole(ci, side) {
+      if (this.flex) return this.chooseFlex(ci, side);
       const { probs, tot } = this.roleProbs(ci);
       let bestR = null;
       let bestScore = -Infinity;
@@ -1490,6 +1768,11 @@
     }
 
     perspective(ci, side, prefix) {
+      const view = this.flex ? this.flexView(ci, side) : this;
+      return view.perspectiveFeatures(ci, side, prefix);
+    }
+
+    perspectiveFeatures(ci, side, prefix) {
       const oth = side === "blue" ? "red" : "blue";
       const { role, rp } = this.bestRole(ci, side);
       if (!role) {
